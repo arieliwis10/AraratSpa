@@ -801,7 +801,8 @@ class Cotizacion(models.Model):
     # generar el PDF se bloquea de nuevo.
     bloqueada = models.BooleanField(default=True)
     # Al registrar el N° de factura queda cerrada definitivamente (azul):
-    # ya no se puede editar, eliminar ni desbloquear.
+    # ya no se puede editar, eliminar ni desbloquear. Solo el N° de factura
+    # se puede corregir (o quitar) con la contraseña del admin.
     numero_factura = models.CharField(max_length=50, blank=True)
     fecha_factura = models.DateTimeField(null=True, blank=True)
 

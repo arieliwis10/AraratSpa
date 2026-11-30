@@ -2255,6 +2255,29 @@ class CotizacionViewSet(PapeleraMixin, viewsets.ModelViewSet):
         cotizacion.save(update_fields=['numero_factura', 'fecha_factura', 'bloqueada'])
         return Response(self.get_serializer(cotizacion).data)
 
+    @action(detail=True, methods=['patch'], permission_classes=[EsAdmin])
+    def corregir_factura(self, request, pk=None):
+        """
+        Corrige el N° de factura mal ingresado, con la contraseña del admin.
+        Con un número nuevo lo reemplaza (conserva la fecha de facturación);
+        vacío quita la factura y la cotización vuelve a quedar solo bloqueada.
+        """
+        cotizacion = self.get_object()
+        if not cotizacion.facturada:
+            return Response({'error': 'Esta cotización no tiene factura registrada.'}, status=400)
+        clave = request.data.get('clave') or ''
+        if not request.user.check_password(clave):
+            return Response({'error': 'Clave incorrecta.'}, status=400)
+        numero = (request.data.get('numero_factura') or '').strip()
+        if len(numero) > 50:
+            return Response({'error': 'El número de factura es demasiado largo.'}, status=400)
+        cotizacion.numero_factura = numero
+        if not numero:
+            cotizacion.fecha_factura = None
+        cotizacion.bloqueada = True
+        cotizacion.save(update_fields=['numero_factura', 'fecha_factura', 'bloqueada'])
+        return Response(self.get_serializer(cotizacion).data)
+
     @action(detail=True, methods=['post'], permission_classes=[EsAdmin])
     def enviar_correo(self, request, pk=None):
         cotizacion = self.get_object()

@@ -10,6 +10,9 @@ export const desbloquearCotizacion = (id, clave) => api.patch(`/cotizaciones/${i
 export const bloquearCotizacion = (id) => api.patch(`/cotizaciones/${id}/bloquear/`)
 export const registrarFacturaCotizacion = (id, numeroFactura) =>
   api.patch(`/cotizaciones/${id}/registrar_factura/`, { numero_factura: numeroFactura })
+// Corrige (o quita, si numeroFactura va vacío) el N° de factura. Pide la contraseña del admin.
+export const corregirFacturaCotizacion = (id, numeroFactura, clave) =>
+  api.patch(`/cotizaciones/${id}/corregir_factura/`, { numero_factura: numeroFactura, clave })
 
 // Papelera: "eliminar" manda la cotización a la papelera; desde ahí se restaura o se borra para siempre.
 export const getPapeleraCotizaciones = () => api.get('/cotizaciones/papelera/')

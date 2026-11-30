@@ -86,6 +86,41 @@ class BloqueoYFacturaCotizacionTests(TestCase):
         self.api.patch(self.url + 'desbloquear/', {'clave': 'clave-admin'})
         self.assertEqual(self.api.delete(self.url).status_code, 204)
 
+    def test_corregir_factura_con_clave(self):
+        url = self.url + 'corregir_factura/'
+        # Sin factura no hay nada que corregir.
+        self.assertEqual(self.api.patch(url, {'clave': 'clave-admin', 'numero_factura': '1'}).status_code, 400)
+
+        self.api.patch(self.url + 'registrar_factura/', {'numero_factura': '123'})
+        fecha = Cotizacion.objects.get(pk=self.cotizacion_id).fecha_factura
+
+        # Clave incorrecta: no cambia nada.
+        self.assertEqual(self.api.patch(url, {'clave': 'mala', 'numero_factura': '321'}).status_code, 400)
+        self.assertEqual(Cotizacion.objects.get(pk=self.cotizacion_id).numero_factura, '123')
+
+        # Clave correcta: reemplaza el número y conserva la fecha.
+        res = self.api.patch(url, {'clave': 'clave-admin', 'numero_factura': ' 321 '})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['numero_factura'], '321')
+        self.assertEqual(Cotizacion.objects.get(pk=self.cotizacion_id).fecha_factura, fecha)
+
+        # Vacío: quita la factura y la deja bloqueada (no editable sin desbloquear).
+        res = self.api.patch(url, {'clave': 'clave-admin', 'numero_factura': ''})
+        self.assertEqual(res.status_code, 200)
+        c = Cotizacion.objects.get(pk=self.cotizacion_id)
+        self.assertEqual(c.numero_factura, '')
+        self.assertIsNone(c.fecha_factura)
+        self.assertTrue(c.bloqueada)
+        self.assertEqual(self._editar().status_code, 403)
+
+    def test_corregir_factura_solo_admin(self):
+        self.api.patch(self.url + 'registrar_factura/', {'numero_factura': '123'})
+        cliente = Usuario.objects.create_user('cliente2', password='x', rol='CLIENTE')
+        self.api.force_authenticate(cliente)
+        res = self.api.patch(self.url + 'corregir_factura/', {'clave': 'x', 'numero_factura': '9'})
+        self.assertIn(res.status_code, (403, 404))
+        self.assertEqual(Cotizacion.objects.get(pk=self.cotizacion_id).numero_factura, '123')
+
 
 class FichaFlexibleTests(TestCase):
     """El admin puede corregir la ficha del flexible; si ya se descontó stock, se reajusta."""

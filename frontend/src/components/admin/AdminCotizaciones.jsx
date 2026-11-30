@@ -5,6 +5,7 @@ import CotizacionModal from '../CotizacionModal'
 import {
   getCotizaciones, eliminarCotizacion, enviarCorreoCotizacion,
   desbloquearCotizacion, bloquearCotizacion, registrarFacturaCotizacion, vincularTrabajoCotizacion,
+  corregirFacturaCotizacion,
 } from '../../api/cotizaciones'
 import { getTrabajos } from '../../api/maestranza'
 import PapeleraCotizaciones from './PapeleraCotizaciones'
@@ -73,7 +74,7 @@ function esCotizacionSuelta(c) {
 
 // Bloqueada = recién generada (verde): solo se edita/elimina tras desbloquear
 // con la contraseña del admin. Facturada = tiene N° de factura (azul): cerrada
-// para siempre.
+// (solo el N° de factura se corrige con la contraseña del admin).
 function claseTarjeta(c) {
   if (c.numero_factura) return 'bg-blue-50 border-l-4 border-blue-600'
   if (c.bloqueada) return 'bg-green-50 border-l-4 border-green-600'
@@ -103,6 +104,93 @@ function EtiquetaCierre({ c }) {
     <span className="inline-block text-xs font-medium text-amber-800 bg-amber-100 px-2 py-0.5 rounded mt-1">
       🔓 Desbloqueada para editar
     </span>
+  )
+}
+
+// Facturada: muestra la fecha y permite corregir el N° de factura (o quitarlo,
+// dejándolo vacío) con la contraseña del admin, por si se ingresó mal.
+function CorregirFactura({ c, onActualizada }) {
+  const [abierto, setAbierto] = useState(false)
+  const [numero, setNumero] = useState(c.numero_factura)
+  const [clave, setClave] = useState('')
+  const [procesando, setProcesando] = useState(false)
+
+  function cerrar() {
+    setAbierto(false)
+    setNumero(c.numero_factura)
+    setClave('')
+  }
+
+  async function handleGuardar() {
+    if (!clave) return
+    const nuevo = numero.trim()
+    if (nuevo === c.numero_factura) {
+      cerrar()
+      return
+    }
+    const mensaje = nuevo
+      ? `¿Cambiar la factura N° ${c.numero_factura} por N° ${nuevo} en la cotización folio ${c.folio}?`
+      : `¿Quitar la factura N° ${c.numero_factura} de la cotización folio ${c.folio}?\n\n` +
+        'Volverá a quedar bloqueada (verde), sin factura.'
+    if (!confirm(mensaje)) return
+    setProcesando(true)
+    try {
+      const res = await corregirFacturaCotizacion(c.id, nuevo, clave)
+      onActualizada(res.data)
+      setAbierto(false)
+      setClave('')
+    } catch (err) {
+      alert(mensajeError(err, 'No se pudo corregir la factura.'))
+    } finally {
+      setProcesando(false)
+    }
+  }
+
+  return (
+    <div className="mt-3 pt-3 border-t border-blue-200 flex flex-col gap-2">
+      <p className="text-xs text-blue-900">
+        Facturada el {formatFechaHora(c.fecha_factura)}. Ya no se puede editar.
+      </p>
+      {abierto ? (
+        <div className="flex gap-2 items-center flex-wrap">
+          <input
+            autoFocus
+            value={numero}
+            onChange={(e) => setNumero(e.target.value)}
+            placeholder="N° de factura correcto (vacío = quitar)"
+            maxLength={50}
+            className="flex-1 min-w-[10rem] border rounded p-1.5 text-sm bg-white"
+          />
+          <input
+            type="password"
+            value={clave}
+            onChange={(e) => setClave(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && handleGuardar()}
+            placeholder="Tu contraseña de admin"
+            className="flex-1 min-w-[10rem] border rounded p-1.5 text-sm bg-white"
+          />
+          <button
+            type="button"
+            onClick={handleGuardar}
+            disabled={procesando || !clave}
+            className="bg-blue-700 text-white px-3 py-1.5 rounded text-sm font-medium hover:bg-blue-800 disabled:opacity-60"
+          >
+            {procesando ? 'Verificando...' : 'Guardar'}
+          </button>
+          <button type="button" onClick={cerrar} className="text-xs text-gray-600 hover:underline">
+            Cancelar
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setAbierto(true)}
+          className="self-start text-xs font-medium text-blue-800 hover:underline"
+        >
+          ✏️ Corregir N° de factura (con clave)
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -150,11 +238,7 @@ function ControlesCierre({ c, onActualizada }) {
   }
 
   if (c.numero_factura) {
-    return (
-      <p className="text-xs text-blue-900 mt-3 pt-3 border-t border-blue-200">
-        Facturada el {formatFechaHora(c.fecha_factura)}. Ya no se puede editar.
-      </p>
-    )
+    return <CorregirFactura c={c} onActualizada={onActualizada} />
   }
 
   return (
