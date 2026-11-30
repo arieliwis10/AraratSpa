@@ -333,6 +333,7 @@ export default function CotizacionModal({
             <input
               value={obra}
               onChange={(e) => setObra(e.target.value)}
+              maxLength={500}
               className="w-full border rounded p-2 text-sm"
             />
           </div>

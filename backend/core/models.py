@@ -785,7 +785,7 @@ class Cotizacion(models.Model):
     # blank=True porque ahora se asigna automáticamente en save() si no
     # viene seteado, evitando folios repetidos entre pestañas/máquinas.
     folio = models.CharField(max_length=20, blank=True)
-    obra = models.CharField(max_length=255, blank=True)
+    obra = models.CharField(max_length=500, blank=True)
     mandante = models.CharField(max_length=255, blank=True)
     lugar_trabajo = models.CharField(max_length=255, blank=True)
     validez_dias = models.PositiveIntegerField(default=10)
