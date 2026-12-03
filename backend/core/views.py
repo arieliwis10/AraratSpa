@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.core.mail import EmailMultiAlternatives
 from django.db import models, transaction
+from django.db.models.functions import Coalesce
 from rest_framework.views import APIView
 from django.http import JsonResponse
 from rest_framework.decorators import api_view, permission_classes
@@ -22,7 +23,8 @@ from .models import (
     Usuario, Empresa, Responsable, TrabajoMaestranza, MaterialUsado, FotoTrabajo,
     ComentarioTrabajo, SolicitudMaterial, Maquina, ReservaMaquina, ProductoFerreteria, PedidoFerreteria, ItemPedidoFerreteria,
     ProductoFlexible, FlexibleDetalle, ProductoGas, PedidoGas, ItemPedidoGas, Cotizacion, TareaAgenda,
-    PushSubscription, CategoriaMaquina, HistorialEliminacion
+    PushSubscription, CategoriaMaquina, HistorialEliminacion,
+    EtapaProyecto, EntradaBitacora, ArchivoBitacora
 )
 from .serializers import (
     UsuarioSerializer, UsuarioCreateSerializer, EmpresaSerializer, ResponsableSerializer,
@@ -30,10 +32,15 @@ from .serializers import (
     SolicitudMaterialSerializer, MaquinaSerializer, ReservaMaquinaSerializer,
     ProductoFerreteriaSerializer, PedidoFerreteriaSerializer, ItemPedidoFerreteriaSerializer,
     ProductoFlexibleSerializer, FlexibleDetalleSerializer, ProductoGasSerializer, PedidoGasSerializer, ItemPedidoGasSerializer,
-    CotizacionSerializer, TareaAgendaSerializer, CategoriaMaquinaSerializer, HistorialEliminacionSerializer
+    CotizacionSerializer, TareaAgendaSerializer, CategoriaMaquinaSerializer, HistorialEliminacionSerializer,
+    EntradaBitacoraSerializer
 )
 from .push_utils import enviar_push
 from .background import en_segundo_plano
+from . import google_drive
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class EsAdmin(permissions.BasePermission):
@@ -1024,6 +1031,53 @@ def _notificar_comentario_admin(trabajo, comentario):
 
 
 @en_segundo_plano
+def _notificar_bitacora_admin(trabajo, entrada):
+    """Correo + push a los admins cuando el CLIENTE agrega algo a la bitácora de un proyecto."""
+    empresa = trabajo.cliente.empresa if trabajo.cliente else None
+    nombre_empresa = empresa.nombre if empresa else '-'
+    autor = entrada.responsable.nombre if entrada.responsable else trabajo.cliente.username
+    cantidad = entrada.archivos.count()
+    adjuntos = f' (+{cantidad} archivo(s))' if cantidad else ''
+    resumen = entrada.texto or 'Subió archivos a la bitácora'
+
+    destinatarios = list(
+        Usuario.objects.filter(rol='ADMIN').exclude(email='').values_list('email', flat=True)
+    )
+    if destinatarios:
+        texto_plano = (
+            f'{autor} ({nombre_empresa}) agregó a la bitácora del proyecto #{trabajo.correlativo}{adjuntos}:\n\n'
+            f'"{resumen}"\n\n'
+            f'Revísalo en https://app.araratchile.com\n\n'
+            f'Ararat Estructuras Metálicas'
+        )
+        try:
+            EmailMultiAlternatives(
+                subject=f'Novedad en el proyecto #{trabajo.correlativo}',
+                body=texto_plano,
+                from_email=None,
+                to=destinatarios,
+            ).send(fail_silently=True)
+        except Exception:
+            pass
+
+    _notificar_admins_push(
+        f'Bitácora — Proyecto #{trabajo.correlativo}',
+        f'{autor} ({nombre_empresa}): {resumen[:80]}{adjuntos}',
+        '/admin'
+    )
+
+
+@en_segundo_plano
+def _drive_a_papelera(drive_ids):
+    """Manda a la papelera de Drive los archivos de una entrada borrada (recuperables 30 días)."""
+    for drive_id in drive_ids:
+        try:
+            google_drive.enviar_a_papelera(drive_id)
+        except google_drive.DriveError as e:
+            logger.warning('No se pudo mandar a la papelera de Drive %s: %s', drive_id, e)
+
+
+@en_segundo_plano
 def _notificar_completado_admin(trabajo):
     """Correo a los admins cuando un trabajo se marca como Terminado."""
     destinatarios = list(
@@ -1183,10 +1237,19 @@ class TrabajoMaestranzaViewSet(PapeleraMixin, viewsets.ModelViewSet):
         # comentarios y luego devuelven el trabajo verían el caché sin lo nuevo.
         if self.action in ('list', 'retrieve'):
             qs = qs.prefetch_related(
-                'materiales', 'fotos', 'cotizaciones',
+                'materiales', 'fotos', 'cotizaciones', 'etapas',
                 models.Prefetch(
                     'comentarios',
                     queryset=ComentarioTrabajo.objects.select_related('autor', 'responsable'),
+                ),
+            ).annotate(
+                # Subconsulta (no Count con JOIN) para no agrupar toda la fila del trabajo.
+                bitacora_sin_ver_anotado=Coalesce(
+                    models.Subquery(
+                        EntradaBitacora.objects.filter(trabajo=models.OuterRef('pk'), visto_admin=False)
+                        .order_by().values('trabajo').annotate(c=models.Count('id')).values('c')[:1]
+                    ),
+                    0,
                 ),
             )
         if user.rol == 'ADMIN':
@@ -1201,7 +1264,8 @@ class TrabajoMaestranzaViewSet(PapeleraMixin, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['update', 'partial_update', 'destroy', *self.ACCIONES_PAPELERA]:
             return [EsAdmin()]
-        return [permissions.IsAuthenticated()]
+        # super() respeta el permission_classes de cada @action (ej. EsAdmin).
+        return super().get_permissions()
 
     # "Eliminar trabajo" lo manda a la papelera (PapeleraMixin): se restaura
     # tal cual (fotos, materiales, comentarios, ficha de flexibles y
@@ -1509,7 +1573,285 @@ class TrabajoMaestranzaViewSet(PapeleraMixin, viewsets.ModelViewSet):
     def marcar_comentarios_vistos(self, request, pk=None):
         trabajo = self.get_object()
         trabajo.comentarios.filter(visto_admin=False).update(visto_admin=True)
+        trabajo.bitacora.filter(visto_admin=False).update(visto_admin=True)
         return Response({'ok': True})
+
+    # ------------------------------------------------------------------
+    # Proyectos de Fabricación: bitácora (con archivos en Google Drive) y etapas
+    # ------------------------------------------------------------------
+    MAX_ARCHIVOS_POR_ENTRADA = 30
+
+    def _error_proyecto(self, request, trabajo):
+        """Respuesta de error si este trabajo/usuario no puede usar la bitácora; None si puede."""
+        if trabajo.categoria != TrabajoMaestranza.Categoria.FABRICACION:
+            return Response({'error': 'La bitácora es solo para proyectos de Fabricación.'}, status=400)
+        if request.user.rol not in ('ADMIN', 'CLIENTE'):
+            return Response({'error': 'No autorizado'}, status=403)
+        return None
+
+    @staticmethod
+    def _respuesta_error_drive(error):
+        if not google_drive.configurado():
+            return Response(
+                {'error': 'Google Drive todavía no está conectado. Avísale al administrador.'}, status=503
+            )
+        logger.warning('Error de Google Drive: %s', error)
+        return Response(
+            {'error': 'No se pudo conectar con Google Drive. Intenta de nuevo en un momento.'}, status=502
+        )
+
+    def _carpeta_drive(self, trabajo):
+        """Carpeta de Drive del proyecto; la crea con el primer archivo."""
+        if trabajo.drive_carpeta_id:
+            return trabajo.drive_carpeta_id
+        with transaction.atomic():
+            # El bloqueo evita que dos subidas simultáneas creen dos carpetas.
+            bloqueado = TrabajoMaestranza.todos.select_for_update().get(pk=trabajo.pk)
+            if not bloqueado.drive_carpeta_id:
+                empresa = trabajo.cliente.empresa.nombre if trabajo.cliente.empresa else trabajo.cliente.username
+                descripcion = ' '.join(trabajo.descripcion.split())[:60]
+                nombre = f"#{trabajo.correlativo} {empresa} - {descripcion}"
+                carpeta_id = google_drive.crear_carpeta(nombre, google_drive.carpeta_raiz())
+                TrabajoMaestranza.todos.filter(pk=trabajo.pk).update(drive_carpeta_id=carpeta_id)
+                bloqueado.drive_carpeta_id = carpeta_id
+        trabajo.drive_carpeta_id = bloqueado.drive_carpeta_id
+        return trabajo.drive_carpeta_id
+
+    @action(detail=True, methods=['get', 'post'], url_path='bitacora')
+    def bitacora(self, request, pk=None):
+        trabajo = self.get_object()
+        error = self._error_proyecto(request, trabajo)
+        if error:
+            return error
+        es_admin = request.user.rol == 'ADMIN'
+
+        if request.method == 'GET':
+            entradas = trabajo.bitacora.select_related(
+                'autor', 'responsable', 'etapa'
+            ).prefetch_related('archivos')
+            if not es_admin:
+                entradas = entradas.filter(interna=False)
+            return Response({
+                'entradas': EntradaBitacoraSerializer(entradas, many=True).data,
+                'drive_configurado': google_drive.configurado(),
+                # La carpeta es privada (cuenta de la empresa): el enlace solo para admin.
+                'drive_carpeta_url': google_drive.url_carpeta(trabajo.drive_carpeta_id) if es_admin else None,
+            })
+
+        texto = (request.data.get('texto') or '').strip()
+        drive_ids = request.data.get('archivos') or []
+        if not isinstance(drive_ids, list) or not all(isinstance(i, str) and i for i in drive_ids):
+            return Response({'error': 'Lista de archivos inválida'}, status=400)
+        drive_ids = list(dict.fromkeys(drive_ids))  # sin repetidos, mismo orden
+        if not texto and not drive_ids:
+            return Response({'error': 'Escribe algo o adjunta al menos un archivo'}, status=400)
+        if len(drive_ids) > self.MAX_ARCHIVOS_POR_ENTRADA:
+            return Response(
+                {'error': f'Máximo {self.MAX_ARCHIVOS_POR_ENTRADA} archivos por entrada'}, status=400
+            )
+
+        interna = es_admin and str(request.data.get('interna', '')).lower() in ('true', '1')
+
+        etapa = None
+        etapa_id = request.data.get('etapa')
+        if etapa_id:
+            etapa = trabajo.etapas.filter(pk=etapa_id).first()
+            if not etapa:
+                return Response({'error': 'Etapa inválida'}, status=400)
+
+        responsable = None
+        if not es_admin:
+            responsable_id = request.data.get('responsable')
+            if responsable_id:
+                responsable = Responsable.objects.filter(
+                    pk=responsable_id, empresa=request.user.empresa
+                ).first()
+                if not responsable:
+                    return Response({'error': 'Responsable inválido'}, status=400)
+            elif request.user.empresa and request.user.empresa.responsables.exists():
+                return Response({'error': 'Elige quién de tu empresa está escribiendo'}, status=400)
+
+        # Cada archivo ya fue subido directo a Drive por el navegador: se
+        # verifica que esté en la carpeta de ESTE proyecto (para que nadie
+        # adjunte archivos ajenos) y se comparte para poder verlo en la app.
+        if drive_ids and ArchivoBitacora.objects.filter(drive_id__in=drive_ids).exists():
+            return Response({'error': 'Uno de los archivos ya está en otra entrada'}, status=400)
+        archivos = []
+        try:
+            for drive_id in drive_ids:
+                info = google_drive.obtener_archivo(drive_id)
+                if (not trabajo.drive_carpeta_id or info.get('trashed')
+                        or trabajo.drive_carpeta_id not in (info.get('parents') or [])):
+                    return Response({'error': 'Archivo no encontrado en la carpeta del proyecto'}, status=400)
+                google_drive.compartir_con_enlace(drive_id)
+                archivos.append(info)
+        except google_drive.DriveError as e:
+            return self._respuesta_error_drive(e)
+
+        with transaction.atomic():
+            entrada = EntradaBitacora.objects.create(
+                trabajo=trabajo, autor=request.user, responsable=responsable, etapa=etapa,
+                texto=texto, interna=interna, visto_admin=es_admin,
+            )
+            for info in archivos:
+                mime_type = info.get('mimeType') or ''
+                ArchivoBitacora.objects.create(
+                    entrada=entrada,
+                    drive_id=info['id'],
+                    nombre=(info.get('name') or 'archivo')[:255],
+                    mime_type=mime_type[:150],
+                    tamano=int(info.get('size') or 0),
+                    tipo=ArchivoBitacora.tipo_desde_mime(mime_type),
+                )
+
+        if not es_admin:
+            _notificar_bitacora_admin(trabajo, entrada)
+        elif not interna and trabajo.cliente:
+            enviar_push(
+                trabajo.cliente,
+                f'Novedad en tu proyecto #{trabajo.correlativo}',
+                texto[:80] if texto else f'Se agregaron {len(archivos)} archivo(s) a la bitácora',
+                '/cliente',
+            )
+
+        entrada = EntradaBitacora.objects.select_related(
+            'autor', 'responsable', 'etapa'
+        ).prefetch_related('archivos').get(pk=entrada.pk)
+        return Response(EntradaBitacoraSerializer(entrada).data, status=201)
+
+    @action(detail=True, methods=['delete'], url_path=r'bitacora/(?P<entrada_id>\d+)')
+    def eliminar_entrada_bitacora(self, request, pk=None, entrada_id=None):
+        trabajo = self.get_object()
+        error = self._error_proyecto(request, trabajo)
+        if error:
+            return error
+        entrada = trabajo.bitacora.filter(pk=entrada_id).first()
+        if not entrada:
+            return Response({'error': 'Entrada no encontrada'}, status=404)
+        if request.user.rol != 'ADMIN' and entrada.autor_id != request.user.id:
+            return Response({'error': 'Solo puedes borrar lo que tú escribiste'}, status=403)
+        drive_ids = list(entrada.archivos.values_list('drive_id', flat=True))
+        entrada.delete()
+        if drive_ids:
+            _drive_a_papelera(drive_ids)
+        return Response(status=204)
+
+    @action(detail=True, methods=['post'])
+    def drive_subida(self, request, pk=None):
+        """
+        Abre una sesión de subida a la carpeta de Drive del proyecto. Devuelve
+        la URL a la que el navegador sube el archivo directo (PUT).
+        """
+        trabajo = self.get_object()
+        error = self._error_proyecto(request, trabajo)
+        if error:
+            return error
+        nombre = (request.data.get('nombre') or '').strip() or 'archivo'
+        mime_type = (request.data.get('mime_type') or '').strip() or 'application/octet-stream'
+        try:
+            tamano = int(request.data.get('tamano') or 0)
+        except (TypeError, ValueError):
+            tamano = 0
+        # Prefijo con fecha y quién lo subió: la carpeta de Drive queda ordenada y legible.
+        prefijo = timezone.localtime().strftime('%Y-%m-%d_%H%M')
+        quien = 'admin' if request.user.rol == 'ADMIN' else 'cliente'
+        try:
+            carpeta_id = self._carpeta_drive(trabajo)
+            upload_url = google_drive.iniciar_subida(
+                f'{prefijo}_{quien}_{nombre}', mime_type, tamano, carpeta_id,
+                request.headers.get('Origin'),
+            )
+        except google_drive.DriveError as e:
+            return self._respuesta_error_drive(e)
+        return Response({'upload_url': upload_url})
+
+    @staticmethod
+    def _recalcular_avance(trabajo):
+        """Con etapas, el avance del proyecto = etapas completadas / total."""
+        etapas = list(trabajo.etapas.all())
+        if not etapas:
+            return
+        completadas = sum(1 for e in etapas if e.estado == EtapaProyecto.Estado.COMPLETADA)
+        trabajo.avance = round(100 * completadas / len(etapas))
+        hay_movimiento = any(e.estado != EtapaProyecto.Estado.PENDIENTE for e in etapas)
+        if hay_movimiento and trabajo.estado == TrabajoMaestranza.Estado.PENDIENTE:
+            trabajo.estado = TrabajoMaestranza.Estado.EN_PROGRESO
+        trabajo.save()
+
+    @action(detail=True, methods=['post'], url_path='etapas', permission_classes=[EsAdmin])
+    def crear_etapas(self, request, pk=None):
+        """Agrega una o varias etapas: {"nombre": "..."} o {"nombres": ["...", "..."]}."""
+        trabajo = self.get_object()
+        error = self._error_proyecto(request, trabajo)
+        if error:
+            return error
+        nombres = request.data.get('nombres')
+        if not isinstance(nombres, list):
+            nombres = [request.data.get('nombre') or '']
+        nombres = [str(n).strip()[:150] for n in nombres if str(n).strip()]
+        if not nombres:
+            return Response({'error': 'Escribe el nombre de la etapa'}, status=400)
+        ultimo = trabajo.etapas.aggregate(m=models.Max('orden'))['m'] or 0
+        for i, nombre in enumerate(nombres, start=1):
+            EtapaProyecto.objects.create(trabajo=trabajo, nombre=nombre, orden=ultimo + i)
+        self._recalcular_avance(trabajo)
+        return Response(TrabajoMaestranzaSerializer(trabajo).data, status=201)
+
+    @action(detail=True, methods=['patch', 'delete'], url_path=r'etapas/(?P<etapa_id>\d+)',
+            permission_classes=[EsAdmin])
+    def etapa_detalle(self, request, pk=None, etapa_id=None):
+        trabajo = self.get_object()
+        error = self._error_proyecto(request, trabajo)
+        if error:
+            return error
+        etapa = trabajo.etapas.filter(pk=etapa_id).first()
+        if not etapa:
+            return Response({'error': 'Etapa no encontrada'}, status=404)
+
+        if request.method == 'DELETE':
+            etapa.delete()
+            self._recalcular_avance(trabajo)
+            return Response(TrabajoMaestranzaSerializer(trabajo).data)
+
+        recien_completada = False
+        if 'nombre' in request.data:
+            nombre = str(request.data['nombre']).strip()[:150]
+            if not nombre:
+                return Response({'error': 'El nombre no puede quedar vacío'}, status=400)
+            etapa.nombre = nombre
+        if 'estado' in request.data:
+            estado = request.data['estado']
+            if estado not in EtapaProyecto.Estado.values:
+                return Response({'error': 'Estado inválido'}, status=400)
+            recien_completada = (estado == EtapaProyecto.Estado.COMPLETADA
+                                 and etapa.estado != EtapaProyecto.Estado.COMPLETADA)
+            etapa.estado = estado
+            etapa.fecha_completada = (
+                (etapa.fecha_completada or timezone.now())
+                if estado == EtapaProyecto.Estado.COMPLETADA else None
+            )
+        etapa.save()
+
+        mover = request.data.get('mover')
+        if mover in ('arriba', 'abajo'):
+            etapas = list(trabajo.etapas.all())
+            i = next(idx for idx, e in enumerate(etapas) if e.pk == etapa.pk)
+            j = i - 1 if mover == 'arriba' else i + 1
+            if 0 <= j < len(etapas):
+                etapas[i], etapas[j] = etapas[j], etapas[i]
+            for orden, e in enumerate(etapas, start=1):
+                if e.orden != orden:
+                    EtapaProyecto.objects.filter(pk=e.pk).update(orden=orden)
+
+        self._recalcular_avance(trabajo)
+        if recien_completada and trabajo.cliente:
+            enviar_push(
+                trabajo.cliente,
+                f'Proyecto #{trabajo.correlativo}: etapa completada',
+                f'✅ {etapa.nombre} — avance {trabajo.avance}%',
+                '/cliente',
+            )
+        return Response(TrabajoMaestranzaSerializer(trabajo).data)
 
 
 class SolicitudMaterialViewSet(viewsets.ModelViewSet):
@@ -1719,7 +2061,7 @@ class ReservaMaquinaViewSet(RegistraEliminacionMixin, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['update', 'partial_update', 'destroy']:
             return [EsAdmin()]
-        return [permissions.IsAuthenticated()]
+        return super().get_permissions()  # respeta permission_classes de cada @action
 
     def destroy(self, request, *args, **kwargs):
         reserva = self.get_object()
@@ -1813,7 +2155,7 @@ class PedidoFerreteriaViewSet(RegistraEliminacionMixin, viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['update', 'partial_update', 'destroy']:
             return [EsAdmin()]
-        return [permissions.IsAuthenticated()]
+        return super().get_permissions()  # respeta permission_classes de cada @action
 
     @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated])
     def solicitar(self, request):
@@ -2032,6 +2374,9 @@ class ResumenPendientesView(APIView):
         ).count()
 
         comentarios_sin_ver = ComentarioTrabajo.objects.filter(
+            visto_admin=False, trabajo__eliminado_en__isnull=True
+        ).count()
+        comentarios_sin_ver += EntradaBitacora.objects.filter(
             visto_admin=False, trabajo__eliminado_en__isnull=True
         ).count()
 

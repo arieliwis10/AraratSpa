@@ -467,3 +467,161 @@ class RecuperarTrabajoConNumeroOcupadoTests(TestCase):
         self.assertIn('#25 ya lo usa otro trabajo', res.data['avisos'][0])
         actual.refresh_from_db()
         self.assertEqual(actual.correlativo, 25)
+
+
+class BitacoraProyectoFabricacionTests(TestCase):
+    """Bitácora (con archivos en Google Drive, simulado) y etapas de los proyectos de Fabricación."""
+
+    CARPETA = 'carpeta-proyecto'
+
+    def setUp(self):
+        from unittest import mock
+        from . import google_drive
+        self.admin = Usuario.objects.create_user('admin', password='x', rol='ADMIN', email='a@a.cl')
+        self.empresa = Empresa.objects.create(nombre='Taller 4x4')
+        self.resp = Responsable.objects.create(empresa=self.empresa, nombre='Pedro')
+        self.cliente = Usuario.objects.create_user('cli', password='x', rol='CLIENTE', empresa=self.empresa)
+        self.otro = Usuario.objects.create_user('otro', password='x', rol='CLIENTE', empresa=Empresa.objects.create(nombre='Otra'))
+        self.trabajo = TrabajoMaestranza.objects.create(
+            cliente=self.cliente, responsable=self.resp, categoria='FABRICACION',
+            descripcion='Ford F150 a prerunner', centro_costo='CC',
+        )
+        self.url = f'/api/trabajos-maestranza/{self.trabajo.id}/'
+        self.api_admin = APIClient()
+        self.api_admin.force_authenticate(self.admin)
+        self.api_cli = APIClient()
+        self.api_cli.force_authenticate(self.cliente)
+
+        # Google Drive simulado.
+        self.archivos_drive = {}
+        parches = [
+            mock.patch.object(google_drive, 'configurado', return_value=True),
+            mock.patch.object(google_drive, 'carpeta_raiz', return_value='raiz'),
+            mock.patch.object(google_drive, 'crear_carpeta', return_value=self.CARPETA),
+            mock.patch.object(google_drive, 'iniciar_subida', return_value='https://subida.example/sesion'),
+            mock.patch.object(google_drive, 'obtener_archivo', side_effect=lambda i: self.archivos_drive[i]),
+            mock.patch.object(google_drive, 'compartir_con_enlace'),
+            mock.patch.object(google_drive, 'enviar_a_papelera'),
+        ]
+        self.mocks = {p.attribute: p.start() for p in parches}
+        for p in parches:
+            self.addCleanup(p.stop)
+
+    def _archivo(self, drive_id, mime, carpeta=CARPETA):
+        self.archivos_drive[drive_id] = {
+            'id': drive_id, 'name': f'{drive_id}.bin', 'mimeType': mime, 'size': '1234', 'parents': [carpeta],
+        }
+
+    def test_cliente_y_admin_escriben_y_la_nota_interna_no_la_ve_el_cliente(self):
+        from .models import EntradaBitacora
+        res = self.api_cli.post(self.url + 'bitacora/', {'texto': 'Así llegó la camioneta', 'responsable': self.resp.id}, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertFalse(res.data['visto_admin'])
+        self.assertEqual(res.data['responsable_nombre'], 'Pedro')
+
+        # Cuenta como pendiente para el admin hasta que abre el trabajo.
+        self.assertEqual(self.api_admin.get('/api/resumen-pendientes/').data['maestranza'], 2)  # sin aprobar + entrada
+        lista = self.api_admin.get('/api/trabajos-maestranza/').data
+        self.assertEqual(lista[0]['bitacora_sin_ver'], 1)
+        self.api_admin.patch(self.url + 'marcar_comentarios_vistos/')
+        self.assertEqual(self.api_admin.get('/api/trabajos-maestranza/').data[0]['bitacora_sin_ver'], 0)
+
+        # El cliente no puede marcar una nota como interna; el admin sí.
+        self.api_cli.post(self.url + 'bitacora/', {'texto': 'x', 'interna': True, 'responsable': self.resp.id}, format='json')
+        self.assertFalse(EntradaBitacora.objects.filter(interna=True).exists())
+        res = self.api_admin.post(self.url + 'bitacora/', {'texto': 'Costo real del chasis', 'interna': True}, format='json')
+        self.assertTrue(res.data['interna'])
+
+        textos_cliente = [e['texto'] for e in self.api_cli.get(self.url + 'bitacora/').data['entradas']]
+        self.assertNotIn('Costo real del chasis', textos_cliente)
+        datos_admin = self.api_admin.get(self.url + 'bitacora/').data
+        self.assertIn('Costo real del chasis', [e['texto'] for e in datos_admin['entradas']])
+
+        # Otro cliente no ve el proyecto; sin texto ni archivos no se crea nada.
+        otro = APIClient()
+        otro.force_authenticate(self.otro)
+        self.assertEqual(otro.get(self.url + 'bitacora/').status_code, 404)
+        self.assertEqual(self.api_admin.post(self.url + 'bitacora/', {'texto': '  '}, format='json').status_code, 400)
+        # Si la empresa tiene responsables, el cliente tiene que decir quién escribe.
+        self.assertEqual(self.api_cli.post(self.url + 'bitacora/', {'texto': 'hola'}, format='json').status_code, 400)
+
+    def test_archivos_en_drive(self):
+        from .models import ArchivoBitacora
+        res = self.api_cli.post(self.url + 'drive_subida/', {'nombre': 'video.mp4', 'mime_type': 'video/mp4', 'tamano': 5000}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['upload_url'], 'https://subida.example/sesion')
+        self.trabajo.refresh_from_db()
+        self.assertEqual(self.trabajo.drive_carpeta_id, self.CARPETA)
+        # La segunda subida reutiliza la carpeta.
+        self.api_cli.post(self.url + 'drive_subida/', {'nombre': 'foto.jpg'}, format='json')
+        self.assertEqual(self.mocks['crear_carpeta'].call_count, 1)
+
+        self._archivo('vid1', 'video/mp4')
+        self._archivo('img1', 'image/jpeg')
+        self._archivo('ajeno', 'image/jpeg', carpeta='otra-carpeta')
+
+        res = self.api_cli.post(self.url + 'bitacora/', {'archivos': ['ajeno'], 'responsable': self.resp.id}, format='json')
+        self.assertEqual(res.status_code, 400)
+
+        res = self.api_cli.post(self.url + 'bitacora/', {'archivos': ['vid1', 'img1'], 'responsable': self.resp.id}, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual([a['tipo'] for a in res.data['archivos']], ['VIDEO', 'IMAGEN'])
+        self.assertEqual(self.mocks['compartir_con_enlace'].call_count, 2)
+        # El mismo archivo no se puede adjuntar dos veces.
+        self.assertEqual(self.api_admin.post(self.url + 'bitacora/', {'archivos': ['img1']}, format='json').status_code, 400)
+
+        # El cliente no borra lo del admin; sí lo suyo (los archivos van a la papelera de Drive).
+        del_admin = self.api_admin.post(self.url + 'bitacora/', {'texto': 'avance'}, format='json').data['id']
+        self.assertEqual(self.api_cli.delete(self.url + f'bitacora/{del_admin}/').status_code, 403)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.api_cli.delete(self.url + f"bitacora/{res.data['id']}/").status_code, 204)
+        self.assertFalse(ArchivoBitacora.objects.exists())
+
+    def test_drive_sin_configurar_y_trabajo_que_no_es_fabricacion(self):
+        self.mocks['configurado'].return_value = False
+        from . import google_drive
+        self.mocks['crear_carpeta'].side_effect = google_drive.DriveError('sin config')
+        self.assertEqual(self.api_cli.post(self.url + 'drive_subida/', {'nombre': 'a.jpg'}, format='json').status_code, 503)
+        # Sin Drive igual se puede escribir texto.
+        self.assertEqual(self.api_admin.post(self.url + 'bitacora/', {'texto': 'ok'}, format='json').status_code, 201)
+
+        soldadura = TrabajoMaestranza.objects.create(cliente=self.cliente, categoria='SOLDADURA', descripcion='s', centro_costo='c')
+        self.assertEqual(self.api_admin.get(f'/api/trabajos-maestranza/{soldadura.id}/bitacora/').status_code, 400)
+
+    def test_etapas_calculan_el_avance(self):
+        res = self.api_admin.post(self.url + 'etapas/', {'nombres': ['Desarme', 'Chasis', 'Suspensión', 'Pintura']}, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        etapas = res.data['etapas']
+        self.assertEqual([e['nombre'] for e in etapas], ['Desarme', 'Chasis', 'Suspensión', 'Pintura'])
+        self.assertEqual(res.data['avance'], 0)
+
+        res = self.api_admin.patch(self.url + f"etapas/{etapas[0]['id']}/", {'estado': 'COMPLETADA'}, format='json')
+        self.assertEqual(res.data['avance'], 25)
+        self.assertEqual(res.data['estado'], 'EN_PROGRESO')
+        self.assertIsNotNone(res.data['etapas'][0]['fecha_completada'])
+
+        res = self.api_admin.patch(self.url + f"etapas/{etapas[3]['id']}/", {'mover': 'arriba'}, format='json')
+        self.assertEqual([e['nombre'] for e in res.data['etapas']], ['Desarme', 'Chasis', 'Pintura', 'Suspensión'])
+
+        res = self.api_admin.delete(self.url + f"etapas/{etapas[1]['id']}/")
+        self.assertEqual(res.data['avance'], 33)
+
+        # El cliente solo mira las etapas.
+        self.assertEqual(self.api_cli.post(self.url + 'etapas/', {'nombre': 'x'}, format='json').status_code, 403)
+        self.assertEqual(self.api_cli.patch(self.url + f"etapas/{etapas[0]['id']}/", {'estado': 'PENDIENTE'}, format='json').status_code, 403)
+
+
+class AccionesSoloAdminTests(TestCase):
+    """Las @action marcadas EsAdmin no las puede usar un cliente (antes get_permissions las dejaba abiertas)."""
+
+    def test_cliente_no_aprueba_su_propio_trabajo(self):
+        empresa = Empresa.objects.create(nombre='E')
+        cliente = Usuario.objects.create_user('cli', password='x', rol='CLIENTE', empresa=empresa)
+        trabajo = TrabajoMaestranza.objects.create(
+            cliente=cliente, categoria='SOLDADURA', descripcion='d', centro_costo='c',
+        )
+        api = APIClient()
+        api.force_authenticate(cliente)
+        self.assertEqual(api.patch(f'/api/trabajos-maestranza/{trabajo.id}/aprobar/').status_code, 403)
+        trabajo.refresh_from_db()
+        self.assertFalse(trabajo.aprobado)

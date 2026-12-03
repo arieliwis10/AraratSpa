@@ -18,6 +18,9 @@ import { MESES, TODOS_LOS_MESES, mesActualISO, nombreMes, anosDisponibles, coinc
 import FichaFlexible from '../FichaFlexible'
 import ResumenFlexible from '../ResumenFlexible'
 import PapeleraTrabajos from './PapeleraTrabajos'
+import ProyectoFabricacion from '../proyecto/ProyectoFabricacion'
+import { esProyectoFabricacion, etapaActual } from '../../utils/proyectoFabricacion'
+import { useAuth } from '../../context/AuthContext'
 
 // Categorías que en el flujo del cliente usan el formulario simple (descripción + fotos).
 // Ferretería (INSUMOS/REPUESTOS) usa un carrito de catálogo aparte, no este formulario.
@@ -343,6 +346,7 @@ function GaleriaFotosAdmin({ trabajo, subiendo, onSubir, onEliminar, onVerFoto }
 }
 
 export default function AdminMaestranza({ onActualizarPendientes }) {
+  const { usuario } = useAuth()
   const [trabajos, setTrabajos] = useState([])
   const [empresas, setEmpresas] = useState([])
   const [usuarios, setUsuarios] = useState([])
@@ -435,16 +439,25 @@ export default function AdminMaestranza({ onActualizarPendientes }) {
     onActualizarPendientes?.()
   }
 
+  // Reemplaza un trabajo de la lista con la versión que devolvió la API (ej. al cambiar una etapa).
+  function actualizarTrabajoEnLista(actualizado) {
+    setTrabajos((prev) => prev.map((x) => (x.id === actualizado.id ? { ...x, ...actualizado } : x)))
+  }
+
   function toggleExpandido(id) {
     const abriendo = !expandido[id]
     setExpandido((prev) => ({ ...prev, [id]: !prev[id] }))
 
     if (abriendo) {
       const trabajo = trabajos.find((t) => t.id === id)
-      const tieneComentariosSinVer = trabajo?.comentarios?.some((c) => !c.visto_admin)
+      const tieneComentariosSinVer =
+        trabajo?.comentarios?.some((c) => !c.visto_admin) || trabajo?.bitacora_sin_ver > 0
       if (tieneComentariosSinVer) {
         marcarComentariosVistos(id)
-          .then(() => onActualizarPendientes?.())
+          .then(() => {
+            setTrabajos((prev) => prev.map((x) => (x.id === id ? { ...x, bitacora_sin_ver: 0 } : x)))
+            onActualizarPendientes?.()
+          })
           .catch(() => {})
       }
     }
@@ -656,7 +669,7 @@ export default function AdminMaestranza({ onActualizarPendientes }) {
     }
   }
 
-  if (cargando) return <p className="text-dark">Cargando...</p>
+  if (cargando && trabajos.length === 0) return <p className="text-dark">Cargando...</p>
 
   const trabajosHistorial = trabajos.filter((t) => t.estado === 'TERMINADO')
   // La carpeta Terminados se muestra de a un mes (según la fecha en que se terminó)
@@ -904,6 +917,13 @@ export default function AdminMaestranza({ onActualizarPendientes }) {
                           onVerFoto={setFotoAmpliada}
                         />
 
+                        <ProyectoFabricacion
+                          trabajo={t}
+                          esAdmin
+                          usuarioId={usuario?.id}
+                          onTrabajoActualizado={actualizarTrabajoEnLista}
+                        />
+
                         <FichaFlexibleAdmin trabajo={t} productos={productosFlexibles} onGuardado={cargarTrabajos} />
 
                         <ListaMateriales
@@ -1086,10 +1106,20 @@ export default function AdminMaestranza({ onActualizarPendientes }) {
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-dark uppercase">{t.categoria_display}</p>
                   <p className="text-xs text-gray-500 truncate">{t.empresa_nombre || t.cliente_nombre}</p>
+                  {etapaActual(t) && (
+                    <p className="text-xs text-primary truncate">
+                      Etapa: {etapaActual(t).nombre} · {t.avance}%
+                    </p>
+                  )}
                 </div>
               </div>
               <div className="flex flex-col items-end gap-1 shrink-0">
                 <BadgeEstado estado={t.estado} />
+                {t.bitacora_sin_ver > 0 && (
+                  <span className="text-[10px] font-bold bg-danger text-white rounded-full px-2 py-0.5 whitespace-nowrap">
+                    {t.bitacora_sin_ver} nueva(s) en bitácora
+                  </span>
+                )}
                 <span className="text-xs text-gray-400">{estaExpandido ? '▲' : '▼'}</span>
               </div>
             </button>
@@ -1139,6 +1169,13 @@ export default function AdminMaestranza({ onActualizarPendientes }) {
                   onVerFoto={setFotoAmpliada}
                 />
 
+                <ProyectoFabricacion
+                  trabajo={t}
+                  esAdmin
+                  usuarioId={usuario?.id}
+                  onTrabajoActualizado={actualizarTrabajoEnLista}
+                />
+
                 <FichaFlexibleAdmin trabajo={t} productos={productosFlexibles} onGuardado={cargarTrabajos} />
 
                 <ListaMateriales
@@ -1156,10 +1193,12 @@ export default function AdminMaestranza({ onActualizarPendientes }) {
                   </div>
                 )}
 
-                {t.aprobado && (
+                {t.aprobado && (!esProyectoFabricacion(t) || t.comentarios?.length > 0) && (
                   <div className="mb-3 border-t pt-3">
                     <div className="flex justify-between items-center mb-2">
-                      <p className="text-xs font-bold text-dark">Comentarios</p>
+                      <p className="text-xs font-bold text-dark">
+                        {esProyectoFabricacion(t) ? 'Comentarios anteriores' : 'Comentarios'}
+                      </p>
                       <button onClick={cargarTrabajos} className="text-xs text-primary hover:underline">
                         🔄 Actualizar
                       </button>
@@ -1186,7 +1225,7 @@ export default function AdminMaestranza({ onActualizarPendientes }) {
                       <p className="text-xs text-gray-400 mb-2">Todavía no hay comentarios.</p>
                     )}
 
-                    <div className="flex gap-2">
+                    {!esProyectoFabricacion(t) && <div className="flex gap-2">
                       <input
                         value={comentarioTexto[t.id] || ''}
                         onChange={(e) => handleComentarioChange(t.id, e.target.value)}
@@ -1201,7 +1240,7 @@ export default function AdminMaestranza({ onActualizarPendientes }) {
                       >
                         Enviar
                       </button>
-                    </div>
+                    </div>}
                   </div>
                 )}
 
@@ -1238,6 +1277,9 @@ export default function AdminMaestranza({ onActualizarPendientes }) {
                           onChange={(e) => setEditando({ ...editando, avance: e.target.value })}
                           className="w-full border rounded p-2 text-sm"
                         />
+                        {t.etapas?.length > 0 && (
+                          <p className="text-xs text-gray-400 mt-1">Este proyecto tiene etapas: el avance se recalcula al cambiarlas.</p>
+                        )}
                       </div>
                       <div>
                         <label className="block text-xs font-medium mb-1 text-dark">Tiempo de entrega</label>

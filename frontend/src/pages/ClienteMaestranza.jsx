@@ -15,6 +15,8 @@ import CarritoFerreteria from '../components/CarritoFerreteria'
 import { EtiquetaCotizacion } from '../components/EstadoCotizacionTrabajo'
 import { claseTarjetaCotizacion } from '../utils/estadoCotizacion'
 import { MESES, TODOS_LOS_MESES, mesActualISO, nombreMes, anosDisponibles, coincideMes } from '../utils/meses'
+import ProyectoFabricacion from '../components/proyecto/ProyectoFabricacion'
+import { esProyectoFabricacion, etapaActual } from '../utils/proyectoFabricacion'
 
 function SelectorEntrega({ trabajo, onElegido }) {
   const [modalidad, setModalidad] = useState('RETIRO')
@@ -387,6 +389,13 @@ export default function ClienteMaestranza() {
                                 <span>Centro de costo: {t.centro_costo}</span>
                               </div>
                               <MiniaturasFotos fotos={t.fotos} onVer={setFotoAmpliada} className="mb-3" />
+                              <ProyectoFabricacion
+                                trabajo={t}
+                                esAdmin={false}
+                                usuarioId={usuario.id}
+                                responsables={responsables}
+                                responsableActivo={responsableActivo}
+                              />
                               <div className="bg-green-50 text-green-700 text-sm font-medium rounded p-2 text-center">
                                 {t.modalidad_entrega === 'RETIRO'
                                   ? '✅ Confirmado: Retiro en local'
@@ -519,7 +528,7 @@ export default function ClienteMaestranza() {
                 </div>
               )}
 
-              {cargando ? (
+              {cargando && trabajos.length === 0 ? (
                 <p className="text-dark">Cargando...</p>
               ) : trabajos.length === 0 ? (
                 <div className="bg-white rounded-lg shadow p-8 text-center text-gray-500">
@@ -561,7 +570,13 @@ export default function ClienteMaestranza() {
                               <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-gray-500 mt-1">
                                 <span>Avance: {t.avance}%</span>
                                 {t.tiempo_entrega && <span>Entrega estimada: {t.tiempo_entrega}</span>}
+                                {etapaActual(t) && <span className="text-primary">Etapa: {etapaActual(t).nombre}</span>}
                               </div>
+                              {esProyectoFabricacion(t) && t.etapas?.length > 0 && (
+                                <div className="h-1.5 rounded-full bg-gray-100 overflow-hidden mt-1.5 max-w-xs">
+                                  <div className="h-full bg-green-600" style={{ width: `${t.avance}%` }} />
+                                </div>
+                              )}
                               {t.estado === 'TERMINADO' && !t.modalidad_entrega && (
                                 <p className="text-xs text-primary font-medium mt-1">🎉 Listo — elige cómo recibirlo</p>
                               )}
@@ -636,7 +651,31 @@ export default function ClienteMaestranza() {
                               </div>
                             )}
 
-                            {t.aprobado && (
+                            {/* Fabricación: etapas + bitácora (reemplaza a los comentarios) */}
+                            <ProyectoFabricacion
+                              trabajo={t}
+                              esAdmin={false}
+                              usuarioId={usuario.id}
+                              responsables={responsables}
+                              responsableActivo={responsableActivo}
+                            />
+                            {esProyectoFabricacion(t) && t.comentarios?.length > 0 && (
+                              <div className="mb-3">
+                                <p className="text-xs font-bold text-dark mb-1">Comentarios anteriores</p>
+                                <div className="flex flex-col gap-2 max-h-48 overflow-y-auto">
+                                  {t.comentarios.map((c) => (
+                                    <div key={c.id} className="bg-gray-50 rounded p-2 text-sm">
+                                      <p className="text-xs font-medium text-dark">
+                                        {c.autor_rol === 'ADMIN' ? `${c.autor_nombre} (Admin)` : (c.responsable_nombre || 'Tú')}
+                                      </p>
+                                      <p className="text-gray-700">{c.mensaje}</p>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {t.aprobado && !esProyectoFabricacion(t) && (
                               <div className="mb-3 border-t pt-3">
                                 <div className="flex justify-between items-center mb-2">
                                   <p className="text-xs font-bold text-dark">

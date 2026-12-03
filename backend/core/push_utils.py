@@ -7,7 +7,7 @@ def _calcular_badge_count(usuario):
     from django.db import models as dj_models
     from .models import (
         TrabajoMaestranza, SolicitudMaterial, ComentarioTrabajo,
-        PedidoFerreteria, ProductoFlexible, ReservaMaquina, TareaAgenda
+        PedidoFerreteria, ProductoFlexible, ReservaMaquina, TareaAgenda, EntradaBitacora
     )
 
     if usuario.rol == 'ADMIN':
@@ -17,6 +17,9 @@ def _calcular_badge_count(usuario):
 
         solicitudes_por_revisar = SolicitudMaterial.objects.filter(estado='REVISION').count()
         comentarios_sin_ver = ComentarioTrabajo.objects.filter(visto_admin=False).count()
+        comentarios_sin_ver += EntradaBitacora.objects.filter(
+            visto_admin=False, trabajo__eliminado_en__isnull=True
+        ).count()
         ferreteria = PedidoFerreteria.objects.filter(estado=PedidoFerreteria.Estado.PENDIENTE).count()
         flexibles = ProductoFlexible.con_stock_bajo().filter(activo=True).count()
         maquinas = ReservaMaquina.objects.filter(estado=ReservaMaquina.Estado.PENDIENTE).count()

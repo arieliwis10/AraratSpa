@@ -106,6 +106,10 @@ class TrabajoMaestranza(models.Model):
     # "marcar completado" y edición del admin.
     fecha_termino = models.DateTimeField(null=True, blank=True)
 
+    # Solo proyectos de Fabricación: carpeta de Google Drive donde se guardan
+    # las fotos/videos/documentos de la bitácora. Se crea con el primer archivo.
+    drive_carpeta_id = models.CharField(max_length=100, blank=True)
+
     # Papelera: si eliminado_en tiene fecha, el trabajo está en la papelera
     # (oculto en toda la app) y se puede restaurar o eliminar definitivamente.
     eliminado_en = models.DateTimeField(null=True, blank=True)
@@ -191,6 +195,91 @@ class ComentarioTrabajo(models.Model):
 
     def __str__(self):
         return f"{self.autor.username}: {self.mensaje[:30]}"
+
+
+class EtapaProyecto(models.Model):
+    """
+    Etapa de un proyecto de Fabricación (ej. desarme, chasis, suspensión,
+    pintura). Las define el admin; si un proyecto tiene etapas, su avance se
+    calcula solo: etapas completadas / total.
+    """
+    class Estado(models.TextChoices):
+        PENDIENTE = 'PENDIENTE', 'Pendiente'
+        EN_PROGRESO = 'EN_PROGRESO', 'En progreso'
+        COMPLETADA = 'COMPLETADA', 'Completada'
+
+    trabajo = models.ForeignKey(TrabajoMaestranza, on_delete=models.CASCADE, related_name='etapas')
+    nombre = models.CharField(max_length=150)
+    orden = models.PositiveIntegerField(default=0)
+    estado = models.CharField(max_length=20, choices=Estado.choices, default=Estado.PENDIENTE)
+    fecha_completada = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['orden', 'id']
+
+    def __str__(self):
+        return f"{self.nombre} ({self.get_estado_display()})"
+
+
+class EntradaBitacora(models.Model):
+    """
+    Entrada de la bitácora de un proyecto de Fabricación: texto y/o archivos
+    (fotos, videos, documentos) que suben el cliente o el admin. Los archivos
+    viven en Google Drive (ArchivoBitacora); aquí solo queda la referencia.
+    """
+    trabajo = models.ForeignKey(TrabajoMaestranza, on_delete=models.CASCADE, related_name='bitacora')
+    autor = models.ForeignKey(Usuario, on_delete=models.CASCADE, related_name='entradas_bitacora')
+    # Quién de la empresa del cliente escribió (igual que en los comentarios).
+    responsable = models.ForeignKey(
+        Responsable, on_delete=models.SET_NULL, null=True, blank=True, related_name='entradas_bitacora'
+    )
+    etapa = models.ForeignKey(
+        EtapaProyecto, on_delete=models.SET_NULL, null=True, blank=True, related_name='entradas'
+    )
+    texto = models.TextField(blank=True)
+    # Nota interna: solo la ven los admin (costos, problemas del taller...).
+    interna = models.BooleanField(default=False)
+    # Igual que en ComentarioTrabajo: las del cliente arrancan sin ver.
+    visto_admin = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f"Bitácora #{self.trabajo_id} — {self.autor.username}: {self.texto[:30]}"
+
+
+class ArchivoBitacora(models.Model):
+    """Archivo de una entrada de bitácora, guardado en Google Drive."""
+    class Tipo(models.TextChoices):
+        IMAGEN = 'IMAGEN', 'Imagen'
+        VIDEO = 'VIDEO', 'Video'
+        ARCHIVO = 'ARCHIVO', 'Archivo'
+
+    entrada = models.ForeignKey(EntradaBitacora, on_delete=models.CASCADE, related_name='archivos')
+    drive_id = models.CharField(max_length=100)
+    nombre = models.CharField(max_length=255)
+    mime_type = models.CharField(max_length=150, blank=True)
+    tamano = models.BigIntegerField(default=0)
+    tipo = models.CharField(max_length=10, choices=Tipo.choices, default=Tipo.ARCHIVO)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']
+
+    @staticmethod
+    def tipo_desde_mime(mime_type):
+        mime_type = mime_type or ''
+        if mime_type.startswith('image/'):
+            return ArchivoBitacora.Tipo.IMAGEN
+        if mime_type.startswith('video/'):
+            return ArchivoBitacora.Tipo.VIDEO
+        return ArchivoBitacora.Tipo.ARCHIVO
+
+    def __str__(self):
+        return self.nombre
 
 
 class SolicitudMaterial(models.Model):

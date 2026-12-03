@@ -4,7 +4,8 @@ from .models import (
     ComentarioTrabajo, SolicitudMaterial, Maquina, CategoriaMaquina, ReservaMaquina,
     ProductoFerreteria, PedidoFerreteria, ItemPedidoFerreteria,
     ProductoFlexible, FlexibleDetalle, ProductoGas, PedidoGas, ItemPedidoGas,
-    Cotizacion, TareaAgenda, PushSubscription, HistorialEliminacion
+    Cotizacion, TareaAgenda, PushSubscription, HistorialEliminacion,
+    EtapaProyecto, EntradaBitacora, ArchivoBitacora
 )
 
 
@@ -152,6 +153,39 @@ class FotoTrabajoSerializer(serializers.ModelSerializer):
         fields = ['id', 'imagen', 'created_at']
 
 
+class EtapaProyectoSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EtapaProyecto
+        fields = ['id', 'nombre', 'orden', 'estado', 'fecha_completada', 'created_at']
+        read_only_fields = ['fecha_completada']
+
+
+class ArchivoBitacoraSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ArchivoBitacora
+        fields = ['id', 'drive_id', 'nombre', 'mime_type', 'tamano', 'tipo', 'created_at']
+
+
+class EntradaBitacoraSerializer(serializers.ModelSerializer):
+    autor_nombre = serializers.SerializerMethodField()
+    autor_rol = serializers.CharField(source='autor.rol', read_only=True)
+    responsable_nombre = serializers.CharField(source='responsable.nombre', read_only=True, default=None)
+    etapa_nombre = serializers.CharField(source='etapa.nombre', read_only=True, default=None)
+    archivos = ArchivoBitacoraSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = EntradaBitacora
+        fields = [
+            'id', 'trabajo', 'autor', 'autor_nombre', 'autor_rol', 'responsable', 'responsable_nombre',
+            'etapa', 'etapa_nombre', 'texto', 'interna', 'visto_admin', 'archivos', 'created_at',
+        ]
+        read_only_fields = fields
+
+    def get_autor_nombre(self, obj):
+        nombre_completo = f"{obj.autor.first_name} {obj.autor.last_name}".strip()
+        return nombre_completo or obj.autor.username
+
+
 class TrabajoMaestranzaSerializer(serializers.ModelSerializer):
     cliente_nombre = serializers.CharField(source='cliente.username', read_only=True)
     empresa_nombre = serializers.CharField(source='cliente.empresa.nombre', read_only=True, default=None)
@@ -168,6 +202,8 @@ class TrabajoMaestranzaSerializer(serializers.ModelSerializer):
     fecha_factura = serializers.SerializerMethodField()
     folio_cotizacion = serializers.SerializerMethodField()
     eliminado_por_nombre = serializers.SerializerMethodField()
+    etapas = EtapaProyectoSerializer(many=True, read_only=True)
+    bitacora_sin_ver = serializers.SerializerMethodField()
 
     class Meta:
         model = TrabajoMaestranza
@@ -180,8 +216,19 @@ class TrabajoMaestranzaSerializer(serializers.ModelSerializer):
             'fecha_retraso', 'materiales', 'comentarios', 'created_at', 'updated_at', 'detalle_flexible',
             'fecha_termino', 'estado_cotizacion', 'numero_factura', 'fecha_factura',
             'folio_cotizacion', 'eliminado_en', 'eliminado_por_nombre',
+            'etapas', 'bitacora_sin_ver',
         ]
         read_only_fields = ['cliente', 'correlativo', 'fecha_termino', 'eliminado_en']
+
+    # Entradas de la bitácora (Fabricación) que el cliente subió y el admin
+    # aún no revisa. En el listado viene anotado desde get_queryset.
+    def get_bitacora_sin_ver(self, obj):
+        anotado = getattr(obj, 'bitacora_sin_ver_anotado', None)
+        if anotado is not None:
+            return anotado
+        if obj.categoria != TrabajoMaestranza.Categoria.FABRICACION:
+            return 0
+        return obj.bitacora.filter(visto_admin=False).count()
 
     def get_eliminado_por_nombre(self, obj):
         usuario = obj.eliminado_por
