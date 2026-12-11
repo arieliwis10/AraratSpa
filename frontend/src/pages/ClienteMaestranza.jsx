@@ -17,6 +17,7 @@ import { claseTarjetaCotizacion } from '../utils/estadoCotizacion'
 import { MESES, TODOS_LOS_MESES, mesActualISO, nombreMes, anosDisponibles, coincideMes } from '../utils/meses'
 import ProyectoFabricacion from '../components/proyecto/ProyectoFabricacion'
 import { esProyectoFabricacion, etapaActual } from '../utils/proyectoFabricacion'
+import { prepararArchivos, ACEPTA_IMAGENES } from '../utils/convertirImagenes'
 
 function SelectorEntrega({ trabajo, onElegido }) {
   const [modalidad, setModalidad] = useState('RETIRO')
@@ -106,7 +107,13 @@ export default function ClienteMaestranza() {
 
   useEffect(() => {
     cargarTrabajos()
-    getResponsables().then((res) => setResponsables(res.data))
+    getResponsables().then((res) => {
+      setResponsables(res.data)
+      // Por defecto comenta el primer responsable de la empresa; se puede cambiar arriba.
+      if (res.data.length > 0) {
+        setResponsableActivo((actual) => actual || String(res.data[0].id))
+      }
+    })
   }, [])
 
   async function cargarTrabajos() {
@@ -134,7 +141,8 @@ export default function ClienteMaestranza() {
     setSubiendoFoto(trabajoId)
     try {
       const formData = new FormData()
-      Array.from(files).forEach((f) => formData.append('fotos', f))
+      const fotos = await prepararArchivos(files) // HEIC y formatos raros -> JPG
+      fotos.forEach((f) => formData.append('fotos', f))
       await actualizarFoto(trabajoId, formData)
       cargarTrabajos()
     } catch (err) {
@@ -627,7 +635,7 @@ export default function ClienteMaestranza() {
                                 <input
                                   id={`foto-input-${t.id}`}
                                   type="file"
-                                  accept="image/*"
+                                  accept={ACEPTA_IMAGENES}
                                   capture="environment"
                                   multiple
                                   onChange={(e) => handleSubirFoto(t.id, e.target.files)}

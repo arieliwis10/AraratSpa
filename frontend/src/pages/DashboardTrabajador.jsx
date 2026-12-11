@@ -378,6 +378,9 @@ export default function DashboardTrabajador() {
                                       onChange={(e) => setEditando({ ...editando, avance: e.target.value })}
                                       className="w-full border rounded p-2 text-sm"
                                     />
+                                    {t.estado === 'PENDIENTE' && !t.etapas?.length && (
+                                      <p className="text-xs text-gray-400 mt-1">Al pasar a En progreso parte en 25%.</p>
+                                    )}
                                   </div>
                                 </div>
 

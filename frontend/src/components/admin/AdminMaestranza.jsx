@@ -21,6 +21,7 @@ import PapeleraTrabajos from './PapeleraTrabajos'
 import ProyectoFabricacion from '../proyecto/ProyectoFabricacion'
 import { esProyectoFabricacion, etapaActual } from '../../utils/proyectoFabricacion'
 import { useAuth } from '../../context/AuthContext'
+import { prepararArchivos, ACEPTA_IMAGENES } from '../../utils/convertirImagenes'
 
 // Categorías que en el flujo del cliente usan el formulario simple (descripción + fotos).
 // Ferretería (INSUMOS/REPUESTOS) usa un carrito de catálogo aparte, no este formulario.
@@ -334,7 +335,7 @@ function GaleriaFotosAdmin({ trabajo, subiendo, onSubir, onEliminar, onVerFoto }
       <input
         id={`admin-foto-input-${trabajo.id}`}
         type="file"
-        accept="image/*"
+        accept={ACEPTA_IMAGENES}
         multiple
         onChange={(e) => onSubir(trabajo.id, e.target.files)}
         disabled={subiendo === trabajo.id}
@@ -589,7 +590,8 @@ export default function AdminMaestranza({ onActualizarPendientes }) {
     setSubiendoFoto(trabajoId)
     try {
       const formData = new FormData()
-      Array.from(files).forEach((f) => formData.append('fotos', f))
+      const fotos = await prepararArchivos(files) // HEIC y formatos raros -> JPG
+      fotos.forEach((f) => formData.append('fotos', f))
       await actualizarFoto(trabajoId, formData)
       cargarTrabajos()
     } catch (err) {
@@ -1277,8 +1279,10 @@ export default function AdminMaestranza({ onActualizarPendientes }) {
                           onChange={(e) => setEditando({ ...editando, avance: e.target.value })}
                           className="w-full border rounded p-2 text-sm"
                         />
-                        {t.etapas?.length > 0 && (
+                        {t.etapas?.length > 0 ? (
                           <p className="text-xs text-gray-400 mt-1">Este proyecto tiene etapas: el avance se recalcula al cambiarlas.</p>
+                        ) : t.estado === 'PENDIENTE' && (
+                          <p className="text-xs text-gray-400 mt-1">Al pasar a En progreso (o asignar un trabajador) parte en 25%.</p>
                         )}
                       </div>
                       <div>

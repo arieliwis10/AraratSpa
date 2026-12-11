@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { getResponsables } from '../api/usuarios'
 import Spinner from './Spinner'
+import { prepararArchivos, ACEPTA_IMAGENES } from '../utils/convertirImagenes'
 
 export default function FormularioTrabajo({ categoria, categoriaLabel, onGuardar, onCancelar, empresaId, clienteId }) {
   const [descripcion, setDescripcion] = useState('')
@@ -15,12 +16,14 @@ export default function FormularioTrabajo({ categoria, categoriaLabel, onGuardar
     getResponsables(empresaId ? { empresa: empresaId } : {}).then((res) => setResponsables(res.data))
   }, [empresaId])
 
-  function handleFoto(e) {
-    const nuevos = Array.from(e.target.files || [])
+  async function handleFoto(e) {
+    const elegidos = Array.from(e.target.files || [])
+    e.target.value = '' // permite volver a elegir el mismo archivo si lo saca y lo agrega de nuevo
+    if (elegidos.length === 0) return
+    const nuevos = await prepararArchivos(elegidos) // HEIC y formatos raros -> JPG
     if (nuevos.length === 0) return
     setFotos((prev) => [...prev, ...nuevos])
     setPreviews((prev) => [...prev, ...nuevos.map((f) => URL.createObjectURL(f))])
-    e.target.value = '' // permite volver a elegir el mismo archivo si lo saca y lo agrega de nuevo
   }
 
   function quitarFoto(index) {
@@ -102,7 +105,7 @@ export default function FormularioTrabajo({ categoria, categoriaLabel, onGuardar
         <input
           id="fotos-nuevo-trabajo"
           type="file"
-          accept="image/*"
+          accept={ACEPTA_IMAGENES}
           capture="environment"
           multiple
           onChange={handleFoto}

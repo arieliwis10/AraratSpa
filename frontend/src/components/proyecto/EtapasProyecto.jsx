@@ -13,7 +13,8 @@ function fecha(iso) {
 }
 
 // Etapas de un proyecto de Fabricación. El admin las arma y cambia su estado
-// (el avance del proyecto se calcula solo); el cliente solo las ve.
+// (el avance del proyecto se calcula solo: una etapa en progreso cuenta
+// media); el cliente solo las ve.
 export default function EtapasProyecto({ trabajo, esAdmin, onTrabajoActualizado }) {
   const etapas = trabajo.etapas || []
   const [nuevas, setNuevas] = useState('')
@@ -78,7 +79,8 @@ export default function EtapasProyecto({ trabajo, esAdmin, onTrabajoActualizado 
 
       {etapas.length === 0 && esAdmin && (
         <p className="text-xs text-gray-500 mb-2">
-          Divide el proyecto en etapas para que tú y el cliente vean en qué va. El avance se calcula solo.
+          Divide el proyecto en etapas para que tú y el cliente vean en qué va. El avance se calcula solo
+          (una etapa en progreso cuenta como media).
         </p>
       )}
 
@@ -86,14 +88,15 @@ export default function EtapasProyecto({ trabajo, esAdmin, onTrabajoActualizado 
         {etapas.map((etapa, i) => {
           const estado = ESTADO[etapa.estado]
           return (
-            <li key={etapa.id} className="flex items-center gap-2 text-sm">
+            <li key={etapa.id} className="flex items-start gap-2 text-sm">
               <span
                 className={`w-6 h-6 shrink-0 rounded-full border flex items-center justify-center text-xs font-bold ${estado.clase}`}
                 title={estado.etiqueta}
               >
                 {estado.icono}
               </span>
-              <span className={`flex-1 min-w-0 truncate ${etapa.estado === 'COMPLETADA' ? 'text-gray-500' : 'text-dark'}`}>
+              {/* Nombre completo: los largos pasan a la línea siguiente en vez de cortarse. */}
+              <span className={`flex-1 min-w-0 pt-0.5 break-words ${etapa.estado === 'COMPLETADA' ? 'text-gray-500' : 'text-dark'}`}>
                 {etapa.nombre}
                 {etapa.estado === 'COMPLETADA' && etapa.fecha_completada && (
                   <span className="text-xs text-green-700"> · {fecha(etapa.fecha_completada)}</span>

@@ -5,6 +5,7 @@ import {
   getPedidosFerreteria, marcarPedidoRevisado
 } from '../../api/ferreteria'
 import CotizacionModal from '../CotizacionModal'
+import { aJpgSiHaceFalta, ACEPTA_IMAGENES } from '../../utils/convertirImagenes'
 
 const CATEGORIAS_FERRETERIA = [
   { valor: 'INSUMOS', etiqueta: 'Insumos ferretería' },
@@ -198,8 +199,8 @@ function SeccionProductos() {
           <label className="block text-sm font-medium mb-1 text-dark">Imagen</label>
           <input
             type="file"
-            accept="image/*"
-            onChange={(e) => setImagenFile(e.target.files[0])}
+            accept={ACEPTA_IMAGENES}
+            onChange={async (e) => setImagenFile(await aJpgSiHaceFalta(e.target.files[0]))}
             className="w-full border rounded p-2 text-sm"
           />
           {editando?.imagen && !imagenFile && (

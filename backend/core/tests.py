@@ -595,6 +595,11 @@ class BitacoraProyectoFabricacionTests(TestCase):
         self.assertEqual([e['nombre'] for e in etapas], ['Desarme', 'Chasis', 'Suspensión', 'Pintura'])
         self.assertEqual(res.data['avance'], 0)
 
+        # Una etapa en progreso cuenta como media: 0.5 / 4 = 12.5 -> 13.
+        res = self.api_admin.patch(self.url + f"etapas/{etapas[0]['id']}/", {'estado': 'EN_PROGRESO'}, format='json')
+        self.assertEqual(res.data['avance'], 13)
+        self.assertEqual(res.data['estado'], 'EN_PROGRESO')
+
         res = self.api_admin.patch(self.url + f"etapas/{etapas[0]['id']}/", {'estado': 'COMPLETADA'}, format='json')
         self.assertEqual(res.data['avance'], 25)
         self.assertEqual(res.data['estado'], 'EN_PROGRESO')
@@ -609,6 +614,47 @@ class BitacoraProyectoFabricacionTests(TestCase):
         # El cliente solo mira las etapas.
         self.assertEqual(self.api_cli.post(self.url + 'etapas/', {'nombre': 'x'}, format='json').status_code, 403)
         self.assertEqual(self.api_cli.patch(self.url + f"etapas/{etapas[0]['id']}/", {'estado': 'PENDIENTE'}, format='json').status_code, 403)
+
+
+class AvanceAlPasarAEnProgresoTests(TestCase):
+    """Sin etapas, pasar de Pendiente a En progreso parte con avance 25%."""
+
+    def setUp(self):
+        self.admin = Usuario.objects.create_user('admin', password='x', rol='ADMIN')
+        self.trabajador = Usuario.objects.create_user('soldador', password='x', rol='TRABAJADOR')
+        cliente = Usuario.objects.create_user('cliente', password='x', rol='CLIENTE')
+        self.trabajo = TrabajoMaestranza.objects.create(
+            cliente=cliente, categoria='SOLDADURA', descripcion='Soldar', centro_costo='CC1',
+        )
+        self.url = f'/api/trabajos-maestranza/{self.trabajo.id}/'
+        self.api = APIClient()
+        self.api.force_authenticate(self.admin)
+
+    def test_asignar_trabajador_parte_en_25(self):
+        # Así guarda el panel admin al asignar: estado En progreso con el avance que tenía (0).
+        res = self.api.patch(self.url, {
+            'asignado_a': self.trabajador.id, 'estado': 'EN_PROGRESO', 'avance': 0, 'aprobado': True,
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['avance'], 25)
+
+        # Ya en progreso, el avance se puede ajustar libremente.
+        res = self.api.patch(self.url + 'actualizar_progreso/', {'avance': 10}, format='json')
+        self.assertEqual(res.data['avance'], 10)
+
+    def test_no_baja_un_avance_mayor(self):
+        res = self.api.patch(self.url + 'actualizar_progreso/', {'estado': 'EN_PROGRESO', 'avance': 70}, format='json')
+        self.assertEqual(res.data['avance'], 70)
+
+    def test_con_etapas_manda_el_calculo_por_etapas(self):
+        self.trabajo.categoria = 'FABRICACION'
+        self.trabajo.save()
+        res = self.api.post(self.url + 'etapas/', {'nombres': ['A', 'B', 'C', 'D']}, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        etapa = res.data['etapas'][0]['id']
+        res = self.api.patch(self.url + f'etapas/{etapa}/', {'estado': 'EN_PROGRESO'}, format='json')
+        self.assertEqual(res.data['estado'], 'EN_PROGRESO')
+        self.assertEqual(res.data['avance'], 13)
 
 
 class AccionesSoloAdminTests(TestCase):

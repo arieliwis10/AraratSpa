@@ -43,6 +43,9 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
+        // El conversor de fotos HEIC pesa ~3 MB y solo se descarga cuando
+        // alguien sube una foto HEIC: no se guarda para uso sin conexión.
+        globIgnores: ['**/heic-to-*.js'],
         importScripts: ['push-handler.js'],
         // Hace que el Service Worker nuevo se active de inmediato al
         // instalarse (skipWaiting) y tome control de las pestañas/instancias

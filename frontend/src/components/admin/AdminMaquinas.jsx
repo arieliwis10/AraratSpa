@@ -10,6 +10,7 @@ import { getUsuarios } from '../../api/usuarios'
 import BadgeEstado from '../BadgeEstado'
 import CotizacionModal from '../CotizacionModal'
 import { parseDescripcionBullets } from '../../utils/parseDescripcionBullets'
+import { aJpgSiHaceFalta, ACEPTA_IMAGENES } from '../../utils/convertirImagenes'
 
 const TIPOS_GAS = [
   { valor: 'KG5', etiqueta: 'Gas licuado 5kg' },
@@ -91,8 +92,8 @@ function CategoriasMaquinas({ onCategoriasChange }) {
     setMostrarForm(true)
   }
 
-  function handleImagen(e) {
-    const file = e.target.files[0]
+  async function handleImagen(e) {
+    const file = await aJpgSiHaceFalta(e.target.files[0]) // HEIC y formatos raros -> JPG
     if (file) {
       setImagen(file)
       setPreview(URL.createObjectURL(file))
@@ -165,7 +166,7 @@ function CategoriasMaquinas({ onCategoriasChange }) {
         </div>
         <div>
           <label className="block text-sm font-medium mb-1 text-dark">Imagen representativa</label>
-          <input type="file" accept="image/*" onChange={handleImagen} className="w-full border rounded p-2 bg-white" />
+          <input type="file" accept={ACEPTA_IMAGENES} onChange={handleImagen} className="w-full border rounded p-2 bg-white" />
           {preview && <img src={preview} alt="preview" className="mt-2 w-32 h-24 object-cover rounded border" />}
           <p className="text-xs text-gray-400 mt-1">
             Se muestra en el botón de la categoría cuando el cliente elige qué tipo de máquina arrendar.
@@ -287,8 +288,8 @@ function ProductosMaquinas() {
     setMostrarForm(true)
   }
 
-  function handleImagen(e) {
-    const file = e.target.files[0]
+  async function handleImagen(e) {
+    const file = await aJpgSiHaceFalta(e.target.files[0]) // HEIC y formatos raros -> JPG
     if (file) {
       setImagen(file)
       setPreview(URL.createObjectURL(file))
@@ -371,7 +372,7 @@ function ProductosMaquinas() {
         </div>
         <div>
           <label className="block text-sm font-medium mb-1 text-dark">Foto de la máquina</label>
-          <input type="file" accept="image/*" onChange={handleImagen} className="w-full border rounded p-2 bg-white" />
+          <input type="file" accept={ACEPTA_IMAGENES} onChange={handleImagen} className="w-full border rounded p-2 bg-white" />
           {preview && <img src={preview} alt="preview" className="mt-2 w-32 h-32 object-cover rounded border" />}
         </div>
         <div className="grid grid-cols-3 gap-3">

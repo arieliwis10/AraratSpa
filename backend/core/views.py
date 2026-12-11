@@ -24,7 +24,7 @@ from .models import (
     ComentarioTrabajo, SolicitudMaterial, Maquina, ReservaMaquina, ProductoFerreteria, PedidoFerreteria, ItemPedidoFerreteria,
     ProductoFlexible, FlexibleDetalle, ProductoGas, PedidoGas, ItemPedidoGas, Cotizacion, TareaAgenda,
     PushSubscription, CategoriaMaquina, HistorialEliminacion,
-    EtapaProyecto, EntradaBitacora, ArchivoBitacora
+    EtapaProyecto, EntradaBitacora, ArchivoBitacora, avance_por_etapas
 )
 from .serializers import (
     UsuarioSerializer, UsuarioCreateSerializer, EmpresaSerializer, ResponsableSerializer,
@@ -758,7 +758,8 @@ class ResponsableViewSet(RegistraEliminacionMixin, viewsets.ModelViewSet):
                 qs = qs.filter(empresa_id=empresa_id)
             return qs
         elif user.rol == 'CLIENTE' and user.empresa:
-            return Responsable.objects.filter(empresa=user.empresa)
+            # En orden de creación: el primero es el que comenta por defecto.
+            return Responsable.objects.filter(empresa=user.empresa).order_by('id')
         return Responsable.objects.none()
 
     def get_permissions(self):
@@ -1767,12 +1768,14 @@ class TrabajoMaestranzaViewSet(PapeleraMixin, viewsets.ModelViewSet):
 
     @staticmethod
     def _recalcular_avance(trabajo):
-        """Con etapas, el avance del proyecto = etapas completadas / total."""
+        """
+        Con etapas, el avance del proyecto = (completadas + media por cada
+        etapa en progreso) / total. Solo llega a 100% con todas completadas.
+        """
         etapas = list(trabajo.etapas.all())
         if not etapas:
             return
-        completadas = sum(1 for e in etapas if e.estado == EtapaProyecto.Estado.COMPLETADA)
-        trabajo.avance = round(100 * completadas / len(etapas))
+        trabajo.avance = avance_por_etapas(etapas)
         hay_movimiento = any(e.estado != EtapaProyecto.Estado.PENDIENTE for e in etapas)
         if hay_movimiento and trabajo.estado == TrabajoMaestranza.Estado.PENDIENTE:
             trabajo.estado = TrabajoMaestranza.Estado.EN_PROGRESO

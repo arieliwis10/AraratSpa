@@ -5,6 +5,7 @@ import {
 import MiniaturaDrive from './MiniaturaDrive'
 import VisorArchivoDrive from './VisorArchivoDrive'
 import Spinner from '../Spinner'
+import { prepararArchivos } from '../../utils/convertirImagenes'
 
 const POR_PAGINA = 10
 
@@ -151,6 +152,7 @@ export default function BitacoraProyecto({ trabajo, esAdmin, usuarioId, responsa
   const [etapaId, setEtapaId] = useState('')
   const [interna, setInterna] = useState(false)
   const [enviando, setEnviando] = useState(false)
+  const [convirtiendo, setConvirtiendo] = useState(0) // archivos que se están pasando a JPG
   const [eliminandoId, setEliminandoId] = useState(null)
   const [visor, setVisor] = useState(null) // { archivos, indice }
 
@@ -194,8 +196,18 @@ export default function BitacoraProyecto({ trabajo, esAdmin, usuarioId, responsa
   const etapas = trabajo.etapas || []
   const necesitaResponsable = !esAdmin && responsables.length > 0
 
-  function elegirArchivos(fileList) {
-    const nuevos = Array.from(fileList || []).map((file) => ({
+  async function elegirArchivos(fileList) {
+    const elegidos = Array.from(fileList || [])
+    if (elegidos.length === 0) return
+    // Las fotos HEIC (iPhone) y otros formatos raros se pasan a JPG para que se vean en Drive.
+    setConvirtiendo((n) => n + elegidos.length)
+    let archivos
+    try {
+      archivos = await prepararArchivos(elegidos)
+    } finally {
+      setConvirtiendo((n) => n - elegidos.length)
+    }
+    const nuevos = archivos.map((file) => ({
       clave: `${file.name}-${file.size}-${file.lastModified}-${Math.random()}`,
       file,
       previa: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
@@ -343,13 +355,19 @@ export default function BitacoraProyecto({ trabajo, esAdmin, usuarioId, responsa
               <input
                 type="file"
                 multiple
-                accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.dwg,.dxf"
+                accept="image/*,.heic,.heif,video/*,.pdf,.doc,.docx,.xls,.xlsx,.dwg,.dxf"
                 className="hidden"
                 onChange={(e) => { elegirArchivos(e.target.files); e.target.value = '' }}
               />
             </label>
           ) : (
             <span className="text-xs text-gray-400">📎 Adjuntar archivos estará disponible al conectar Google Drive</span>
+          )}
+
+          {convirtiendo > 0 && (
+            <span className="text-xs text-gray-500 flex items-center gap-1.5">
+              <Spinner className="h-3 w-3" /> Preparando imágenes...
+            </span>
           )}
 
           {etapas.length > 0 && (
@@ -374,7 +392,7 @@ export default function BitacoraProyecto({ trabajo, esAdmin, usuarioId, responsa
           <button
             type="button"
             onClick={publicar}
-            disabled={enviando || (!texto.trim() && porSubir.length === 0)}
+            disabled={enviando || convirtiendo > 0 || (!texto.trim() && porSubir.length === 0)}
             className="ml-auto bg-primary text-white px-4 py-1.5 rounded text-sm font-medium hover:bg-primary-light disabled:opacity-40 flex items-center gap-2"
           >
             {enviando && <Spinner />}

@@ -124,7 +124,29 @@ class TrabajoMaestranza(models.Model):
     objects = SinPapeleraManager()
     todos = models.Manager()
 
+    # Avance mínimo (%) con que queda un trabajo sin etapas al pasar a En progreso.
+    AVANCE_AL_INICIAR = 25
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        instance = super().from_db(db, field_names, values)
+        # Estado tal como está en la base, para detectar el paso Pendiente -> En progreso.
+        instance._estado_guardado = dict(zip(field_names, values)).get('estado')
+        return instance
+
     def save(self, *args, **kwargs):
+        # Sin etapas: al pasar de Pendiente a En progreso (ej. al asignarle un
+        # trabajador) el avance parte en AVANCE_AL_INICIAR. Con etapas lo
+        # calcula avance_por_etapas.
+        if (self.pk
+                and getattr(self, '_estado_guardado', None) == self.Estado.PENDIENTE
+                and self.estado == self.Estado.EN_PROGRESO
+                and self.avance < self.AVANCE_AL_INICIAR
+                and not self.etapas.exists()):
+            self.avance = self.AVANCE_AL_INICIAR
+            if kwargs.get('update_fields') is not None:
+                kwargs['update_fields'] = set(kwargs['update_fields']) | {'avance'}
+
         terminado = self.avance >= 100 or self.estado == self.Estado.TERMINADO
         if terminado and not self.fecha_termino:
             self.fecha_termino = timezone.now()
@@ -146,6 +168,7 @@ class TrabajoMaestranza(models.Model):
             else:
                 self.correlativo = 1
         super().save(*args, **kwargs)
+        self._estado_guardado = self.estado
 
     def __str__(self):
         return f"{self.get_categoria_display()} - {self.cliente.username}"
@@ -197,11 +220,27 @@ class ComentarioTrabajo(models.Model):
         return f"{self.autor.username}: {self.mensaje[:30]}"
 
 
+def avance_por_etapas(etapas):
+    """
+    Avance (0-100) de un proyecto según sus etapas: cada etapa completada vale
+    una, cada una en progreso vale media. Solo llega a 100% con todas
+    completadas. Compara strings para servir también en migraciones.
+    """
+    etapas = list(etapas)
+    if not etapas:
+        return 0
+    puntos = sum(
+        1 if e.estado == 'COMPLETADA' else 0.5 if e.estado == 'EN_PROGRESO' else 0
+        for e in etapas
+    )
+    return int(Decimal(100 * puntos / len(etapas)).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+
+
 class EtapaProyecto(models.Model):
     """
     Etapa de un proyecto de Fabricación (ej. desarme, chasis, suspensión,
     pintura). Las define el admin; si un proyecto tiene etapas, su avance se
-    calcula solo: etapas completadas / total.
+    calcula solo con avance_por_etapas (una etapa en progreso cuenta media).
     """
     class Estado(models.TextChoices):
         PENDIENTE = 'PENDIENTE', 'Pendiente'
